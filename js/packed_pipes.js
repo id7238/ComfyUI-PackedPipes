@@ -95,6 +95,126 @@ class PackedPipesNode {
 
         return result;
     }
+
+    static getSlotMenuOptions(node, slotInfo) {
+        const slot = slotInfo.input || slotInfo.output;
+        if (!slot) {
+            return [];
+        }
+
+        const options = [];
+        const isInput = Boolean(slotInfo.input);
+        const hasLinks = isInput ? slot.link != null : Boolean(slot.links?.length);
+
+        if (hasLinks) {
+            options.push({
+                content: "Disconnect Links",
+                callback: () => {
+                    node.graph?.beforeChange();
+                    if (isInput) {
+                        node.disconnectInput(slotInfo.slot);
+                    } else {
+                        node.disconnectOutput(slotInfo.slot);
+                    }
+                    node.graph?.afterChange();
+                    app.canvas?.setDirty(true, true);
+                }
+            });
+        }
+
+        if (!slot.nameLocked && !slotInfo.input?.widget) {
+            options.push({
+                content: "Rename Slot",
+                slot: slotInfo,
+                callback: (item, menuOptions) => {
+                    // In English locale LiteGraph's built-in handler already opened the rename dialog.
+                    if (item?.content === "Rename Slot" && document.querySelector(".graphdialog")) {
+                        return;
+                    }
+                    const targetSlot = isInput
+                        ? node.getInputInfo?.(slotInfo.slot) ?? node.inputs?.[slotInfo.slot]
+                        : node.getOutputInfo?.(slotInfo.slot) ?? node.outputs?.[slotInfo.slot];
+                    if (!targetSlot || !app.canvas?.createDialog) {
+                        return;
+                    }
+                    const dialog = app.canvas.createDialog(
+                        "<span class='name'>Name</span><input autofocus type='text'/><button>OK</button>",
+                        menuOptions
+                    );
+                    const inputEl = dialog.querySelector("input");
+                    if (!inputEl) {
+                        return;
+                    }
+                    inputEl.value = targetSlot.label || "";
+                    const applyRename = () => {
+                        if (!node.graph) {
+                            dialog.close();
+                            return;
+                        }
+                        node.graph.beforeChange();
+                        if (inputEl.value) {
+                            targetSlot.label = inputEl.value;
+                            app.canvas.setDirty(true);
+                        }
+                        dialog.close();
+                        node.graph.afterChange();
+                    };
+                    dialog.querySelector("button")?.addEventListener("click", applyRename);
+                    inputEl.addEventListener("keydown", (event) => {
+                        dialog.is_modified = true;
+                        if (event.key === "Escape") {
+                            dialog.close();
+                        } else if (event.key === "Enter") {
+                            applyRename();
+                        } else if (event.target.localName !== "textarea") {
+                            return;
+                        }
+                        event.preventDefault();
+                        event.stopPropagation();
+                    });
+                    inputEl.focus();
+                }
+            });
+        }
+
+        if (slot.removable) {
+            options.push(null);
+            options.push(
+                slot.locked
+                    ? "Cannot remove"
+                    : {
+                        content: "Remove Slot",
+                        slot: slotInfo,
+                        className: "danger",
+                        callback: () => {
+                            if (!node.graph) {
+                                return;
+                            }
+                            // Guard against double-removal when LiteGraph's built-in handler already ran (e.g. English locale).
+                            const currentSlot = isInput
+                                ? node.inputs?.[slotInfo.slot]
+                                : node.outputs?.[slotInfo.slot];
+                            if (currentSlot !== slot) {
+                                return;
+                            }
+                            node.graph.beforeChange();
+                            if (isInput) {
+                                node.removeInput(slotInfo.slot);
+                            } else {
+                                node.removeOutput(slotInfo.slot);
+                            }
+                            node.graph.afterChange();
+                        }
+                    }
+            );
+        }
+
+        if (node.getExtraSlotMenuOptions) {
+            options.push(...node.getExtraSlotMenuOptions(slotInfo));
+        }
+
+        return options;
+    }
 }
 
 class PackerNode extends PackedPipesNode {
@@ -347,6 +467,13 @@ app.registerExtension({
                 packerNode.refresh(this);
                 return result;
             }
+            const originalGetSlotMenuOptions = node.getSlotMenuOptions;
+            node.getSlotMenuOptions = function(slotInfo) {
+                if (originalGetSlotMenuOptions) {
+                    return originalGetSlotMenuOptions.apply(this, arguments);
+                }
+                return PackedPipesNode.getSlotMenuOptions(this, slotInfo);
+            }
 
         } else if (node.comfyClass === UNPACKER_NODE_TYPE) {
             const unpackerNode = new UnpackerNode(node);
@@ -362,6 +489,13 @@ app.registerExtension({
                 if (!app.configuringGraph && side === LiteGraph.INPUT) {
                     unpackerNode.updateOutputs();
                 }
+            }
+            const originalGetSlotMenuOptions = node.getSlotMenuOptions;
+            node.getSlotMenuOptions = function(slotInfo) {
+                if (originalGetSlotMenuOptions) {
+                    return originalGetSlotMenuOptions.apply(this, arguments);
+                }
+                return PackedPipesNode.getSlotMenuOptions(this, slotInfo);
             }
         }
     }
